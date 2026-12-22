@@ -1,0 +1,19 @@
+target,evaluation,model,MAE,RMSE,MAPE,Bias,Bias_pct,coverage80,coverage95,n_zero_actuals,n_forecasts
+Admissions,Holdout (6 months),ARIMA,2353,3469,0.57,-663,-0.16,100,100,0,NA
+Admissions,Holdout (6 months),ETS,7942,9538,1.96,-7942,-1.96,50,66.67,0,NA
+Admissions,Holdout (6 months),Seasonal naive,25632,25857,6.31,-25632,-6.31,66.67,100,0,NA
+Admissions,Rolling origin (3-month horizon),ARIMA,3997,5709,1,-1865,-0.47,76.67,96.67,0,30
+Admissions,Rolling origin (3-month horizon),ETS,6051,7921,1.51,-4365,-1.1,80,90,0,30
+Admissions,Rolling origin (3-month horizon),Seasonal naive,25384,25567,6.38,-25384,-6.38,43.33,100,0,30
+Admissions,"Sensitivity: complete-panel, rolling origin",ARIMA,6067,8115,1.6,-3909,-1.03,73.33,76.67,0,30
+Admissions,"Sensitivity: complete-panel, rolling origin",ETS,10667,12797,2.79,-9629,-2.54,63.33,96.67,0,30
+Admissions,"Sensitivity: complete-panel, rolling origin",Seasonal naive,31486,32096,8.28,-31486,-8.31,20,93.33,0,30
+Attendances,Holdout (6 months),ARIMA,37705,39275,1.83,-4570,-0.22,100,100,0,NA
+Attendances,Holdout (6 months),ETS,61029,76869,2.96,-53614,-2.59,50,66.67,0,NA
+Attendances,Holdout (6 months),Seasonal naive,84304,92891,4.09,-84304,-4.08,50,83.33,0,NA
+Attendances,Rolling origin (3-month horizon),ARIMA,49021,62879,2.35,-26029,-1.26,56.67,93.33,0,30
+Attendances,Rolling origin (3-month horizon),ETS,71982,98094,3.43,-58923,-2.85,56.67,70,0,30
+Attendances,Rolling origin (3-month horizon),Seasonal naive,81774,87255,3.94,-81774,-3.95,53.33,93.33,0,30
+Attendances,"Sensitivity: complete-panel, rolling origin",ARIMA,40869,55006,2.21,-37690,-2.05,66.67,73.33,0,30
+Attendances,"Sensitivity: complete-panel, rolling origin",ETS,75620,98231,4.06,-72322,-3.94,53.33,63.33,0,30
+Attendances,"Sensitivity: complete-panel, rolling origin",Seasonal naive,77033,84672,4.18,-77033,-4.19,60,80,0,30

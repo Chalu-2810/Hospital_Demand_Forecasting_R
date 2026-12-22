@@ -1,0 +1,11 @@
+metric,value
+Peak attendance month,2018-07-01
+Peak attendances,2179896
+Lowest attendance month,2017-02-01
+Lowest attendances,1735619
+Peak breach-rate month,2019-02-01
+Peak breach rate (%),15.77
+Corr attendances~admissions (monthly),0.768
+Corr log att~log adm (Type 1 org-months),0.86
+"Attendance trend (per month, linear)",4024
+"Admissions trend (per month, linear)",1741

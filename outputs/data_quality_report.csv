@@ -1,0 +1,30 @@
+check,result,detail
+Rows,12765,
+Columns,6,
+Period range,2016-04-01 to 2019-03-01,expected Apr 2016 - Mar 2019
+Distinct months,36,expected 36
+Distinct organisations,274,
+Missing values: period,0,
+Missing values: org_code,0,
+Missing values: type,0,
+Missing values: attendances,0,
+Missing values: breaches,0,
+Missing values: admissions,0,
+Exact duplicate rows,0,
+Duplicate period x org x type keys,0,a key should appear once
+Negative values,0,
+Rows with zero attendances,0,
+Rows with admissions > attendances,1,"logically implausible; flagged, kept"
+Rows with breaches > attendances,0,
+Type 1: rows with zero admissions,0,of 4932 rows
+Type 2: rows with zero admissions,493,of 1135 rows
+Type other: rows with zero admissions,5617,of 6698 rows
+Flagged: statistical outliers (|robust z| > 4),230,kept in data
+Flagged: series shorter than 12 months,184,rows kept; excluded from outlier test only
+Organisation x type series,428,
+Series observed in all 36 months,281,
+Orgs reporting per month: min / max,226 / 237,unbalanced panel: totals mix real demand change with reporting-population change
+Rows per month: min / max,342 / 372,
+Rows in cleaned dataset,12765,equals raw rows: no observations removed
+Complete-panel series used for sensitivity check,281,
+Monthly series written,36 months,all-organisation totals (primary) and complete-panel totals (sensitivity)

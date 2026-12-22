@@ -1,0 +1,7 @@
+target,model,fitted_specification,AICc
+Attendances,Seasonal naive,Seasonal naive (same month last year),NA
+Attendances,ETS,"ETS(M,N,M)",775.9
+Attendances,ARIMA,"ARIMA(0,1,0)(0,1,0)[12]",410.4
+Admissions,Seasonal naive,Seasonal naive (same month last year),NA
+Admissions,ETS,"ETS(M,Ad,M)",668.2
+Admissions,ARIMA,"ARIMA(0,1,0)(0,1,0)[12]",326.5

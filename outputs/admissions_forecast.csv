@@ -1,0 +1,4 @@
+target,selected_model,fitted_specification,period,forecast,lo80,hi80,lo95,hi95,lo80_oos_error,hi80_oos_error,lo95_oos_error,hi95_oos_error,seasonal_naive_forecast,same_month_last_year,change_vs_last_year_pct
+Admissions,ARIMA,"ARIMA(1,1,0)(0,1,0)[12]",2019-04-01,400709,395609,405809,392909,408509,393393,408026,389520,411899,375823,375823,6.62
+Admissions,ARIMA,"ARIMA(1,1,0)(0,1,0)[12]",2019-05-01,423597,417615,429578,414448,432745,416280,430913,412407,434786,398683,398683,6.25
+Admissions,ARIMA,"ARIMA(1,1,0)(0,1,0)[12]",2019-06-01,407815,400680,414950,396903,418727,400499,415131,396626,419004,382912,382912,6.5

@@ -1,0 +1,298 @@
+---
+title: "Hospital Demand Forecasting Using R"
+subtitle: "Time-series analysis of NHS England A&E attendances and admissions (April 2016 - March 2019)"
+output:
+  html_document:
+    toc: true
+    toc_depth: 2
+    toc_float: true
+    number_sections: true
+    theme: flatly
+    self_contained: true
+    mathjax: null
+    df_print: paged
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, results = "markup", message = FALSE, warning = FALSE, out.width = "100%", fig.align = "center")
+suppressPackageStartupMessages({ library(tidyverse); library(knitr); library(lubridate) })
+rd <- function(f) readr::read_csv(f, show_col_types = FALSE)
+monthly <- rd("data/monthly_totals.csv"); dq <- rd("outputs/data_quality_report.csv")
+cmp <- rd("outputs/model_comparison.csv"); sel <- rd("outputs/selected_models.csv"); tsd <- rd("outputs/time_series_diagnostics.csv")
+att <- rd("outputs/attendance_forecast.csv"); adm <- rd("outputs/admissions_forecast.csv"); yoy <- rd("outputs/year_over_year.csv")
+eda <- rd("outputs/eda_summary.csv"); dept <- rd("outputs/department_type_summary.csv"); byh <- rd("outputs/rolling_error_by_horizon.csv")
+specs <- rd("outputs/model_specifications_holdout.csv")
+img <- function(f) {
+  path <- normalizePath(file.path(getwd(), "plots", f), mustWork = TRUE)
+  cap <- knitr::opts_current$get("fig.cap")
+  knitr::asis_output(sprintf('<div style="text-align:center;margin:12px 0"><img src="%s" style="max-width:100%%"/><p style="color:#52606d;font-size:13px;margin-top:4px"><em>%s</em></p></div>', path, if (is.null(cap)) "" else cap))
+}
+f0 <- function(x) format(round(x), big.mark = ",", trim = TRUE)
+f1 <- function(x) sprintf("%.1f", x)
+getdq <- function(chk) dq$result[dq$check == chk]
+
+mm <- monthly %>% mutate(fy = ifelse(month(period) >= 4, year(period), year(period) - 1), mo = month(period))
+spring <- mm %>% filter(mo %in% 4:6) %>% group_by(fy) %>% summarise(rate = 100 * sum(breaches) / sum(attendances), .groups = "drop")
+spring_vol <- mm %>% filter(mo %in% 4:6) %>% group_by(fy) %>% summarise(v = mean(attendances), .groups = "drop")
+winter_vol <- mm %>% filter(mo %in% c(12, 1, 2, 3)) %>% group_by(fy) %>% summarise(v = mean(attendances), .groups = "drop")
+winter <- mm %>% filter(mo %in% c(12, 1, 2, 3)) %>% mutate(wy = ifelse(mo == 12, fy, fy)) %>% group_by(fy) %>% summarise(rate = 100 * sum(breaches) / sum(attendances), .groups = "drop")
+rank_txt <- function(tg) { d <- cmp %>% filter(target == tg, grepl("^Rolling", evaluation)) %>% arrange(MAE); paste(d$model, collapse = " < ") }
+att$Month <- format(att$period, "%b"); adm$Month <- format(adm$period, "%b")
+S <- function(tg) sel[sel$target == tg, ]
+rolling <- function(tg, mod, col) cmp[[col]][cmp$target == tg & cmp$model == mod & grepl("^Rolling", cmp$evaluation)]
+holdm <- function(tg, mod, col) cmp[[col]][cmp$target == tg & cmp$model == mod & grepl("^Holdout", cmp$evaluation)]
+```
+
+# Executive summary
+
+**Question.** Can monthly emergency-department demand be forecast well enough over a three-month horizon to support operational planning?
+
+**Data.** Real NHS England A&E activity (`NHSRdatasets::ae_attendances`): `r f0(as.numeric(getdq("Rows")))` provider-month-department records from `r getdq("Distinct organisations")` organisations, April 2016 - March 2019 (36 months), aggregated to monthly totals.
+
+**Method.** Three models - Seasonal naive (baseline), ETS and ARIMA - evaluated chronologically: a 6-month holdout and a rolling-origin test (10 forecast origins x 3 horizons). The model for each series was chosen by a rule fixed in advance: lowest rolling-origin MAE.
+
+**Findings** (all numbers produced by the pipeline):
+
+- Selected model: **`r S("Attendances")$selected_model`** for attendances (rolling MAPE `r f1(S("Attendances")$rolling_MAPE)`%) and **`r S("Admissions")$selected_model`** for admissions (rolling MAPE `r f1(S("Admissions")$rolling_MAPE)`%).
+- Against the seasonal naive baseline, the selected model changed rolling-origin MAE by **`r S("Attendances")$mae_change_vs_baseline_pct`%** (attendances) and **`r S("Admissions")$mae_change_vs_baseline_pct`%** (admissions). Beats baseline: attendances **`r S("Attendances")$beats_baseline`**, admissions **`r S("Admissions")$beats_baseline`**.
+- Most of that advantage comes from **trend**: demand grew steadily over the three years, so "same month last year" under-forecasts (baseline bias `r f1(rolling("Attendances","Seasonal naive","Bias_pct"))`% for attendances, `r f1(rolling("Admissions","Seasonal naive","Bias_pct"))`% for admissions).
+- Forecast for April - June 2019: **`r f0(sum(att$forecast))` attendances** (`r sprintf("%+.1f", 100*(sum(att$forecast)/sum(att$same_month_last_year)-1))`% vs the same months of 2018) and **`r f0(sum(adm$forecast))` admissions** (`r sprintf("%+.1f", 100*(sum(adm$forecast)/sum(adm$same_month_last_year)-1))`%).
+- **Caution:** the evidence base is 36 observations. Prediction intervals were too narrow in the rolling-origin check (see "Prediction-interval check"), and conclusions about annual seasonality rest on only three cycles.
+
+# Business problem
+
+Hospital managers must commit staffing, rota and capacity decisions weeks ahead of demand. Forecasts that anticipate monthly attendance and admission volumes - and say how uncertain they are - let them plan instead of reacting. This project builds and honestly evaluates a small forecasting pipeline on public data.
+
+**Scope note.** The data are national totals across NHS organisations that reported each month. A single hospital would apply the same pipeline to its own series; the national results here show the method and typical forecast error, not any one hospital's demand.
+
+# Data
+
+| Item | Detail |
+|---|---|
+| Dataset | `ae_attendances` from the R package **NHSRdatasets** |
+| Original source | NHS England Statistical Work Areas (A&E Waiting Times and Activity) |
+| Licence | Open Government Licence v3.0 (see `LICENSE_DATA.md`) |
+| Period | April 2016 - March 2019, monthly |
+| Fields | `period`, `org_code` (anonymised provider), `type` (1 = major A&E, 2 = single-specialty, other = minor injury / walk-in), `attendances`, `breaches` (stays over 4 hours), `admissions` |
+
+## Data quality findings
+
+```{r dq}
+keep <- c("Rows", "Distinct organisations", "Organisation x type series", "Series observed in all 36 months", "Exact duplicate rows",
+          "Duplicate period x org x type keys", "Rows with zero attendances", "Rows with admissions > attendances",
+          "Flagged: statistical outliers (|robust z| > 4)", "Orgs reporting per month: min / max", "Rows in cleaned dataset")
+kable(dq[dq$check %in% keep, c("check", "result", "detail")] %>% mutate(detail = ifelse(is.na(detail), "", detail)), col.names = c("Check", "Result", "Note"))
+```
+
+- **No missing values and no duplicates**, so nothing was imputed or removed. The cleaned file has the same `r f0(as.numeric(getdq("Rows in cleaned dataset")))` rows as the raw file; suspicious rows are *flagged*, not deleted.
+- **Unbalanced panel.** The number of reporting organisations moves between months (`r getdq("Orgs reporting per month: min / max")`), and only `r getdq("Series observed in all 36 months")` of `r getdq("Organisation x type series")` organisation-department series appear in every month. National totals therefore mix real demand change with changes in who reported. A sensitivity check on the complete-panel series is reported in the "Sensitivity: complete-panel series" section.
+- **Admissions are effectively a Type 1 measure.** Admissions equal zero for most Type 2 and "other" rows (`r getdq("Type 2: rows with zero admissions")` and `r getdq("Type other: rows with zero admissions")` rows), consistent with those departments not recording admissions in this dataset. Admissions forecasts therefore describe major-A&E admissions, not all admissions.
+- **One implausible row** (admissions greater than attendances) is flagged and kept; it is immaterial at national scale.
+- Outlier flags (`r getdq("Flagged: statistical outliers (|robust z| > 4)")` rows) mostly reflect small departments with volatile counts; they are retained and were not used to alter any series.
+
+# Exploratory analysis
+
+```{r eda1, fig.cap="Monthly attendances with linear trend"}
+img("demand_trend.png")
+```
+
+```{r eda2, fig.cap="Monthly admissions with linear trend"}
+img("admissions_trend.png")
+```
+
+```{r yoytable}
+kable(yoy %>% mutate(attendances = f0(attendances), admissions = f0(admissions), across(ends_with("pct"), ~ ifelse(is.na(.x), "-", sprintf("%+.1f%%", .x)))),
+      col.names = c("Financial year", "Months", "Attendances", "Admissions", "Attendance growth", "Admission growth"), align = "lrrrrr")
+```
+
+- Attendances rose **`r sprintf("%.1f", yoy$att_growth_pct[3])`%** in 2018/19 and admissions **`r sprintf("%.1f", yoy$adm_growth_pct[3])`%** - admissions grew faster than attendances in both years.
+- The busiest month was **`r format(as.Date(eda$value[eda$metric == "Peak attendance month"]), "%B %Y")`**; the quietest was **`r format(as.Date(eda$value[eda$metric == "Lowest attendance month"]), "%B %Y")`** (February is short, so monthly totals dip).
+- Attendances and admissions are positively correlated: r = `r eda$value[eda$metric == "Corr attendances~admissions (monthly)"]` across the 36 monthly totals and r = `r eda$value[eda$metric == "Corr log att~log adm (Type 1 org-months)"]` across Type 1 department-months (log scale). Correlation is not causation, and monthly totals share a common trend.
+
+```{r eda3, fig.cap="Year-over-year comparison by month"}
+img("yoy_comparison.png")
+```
+
+```{r eda4, fig.cap="Waiting-time breaches: count and share of attendances"}
+img("breaches_trend.png")
+```
+
+- **Waiting-time pressure is strongly seasonal.** The share of attendances breaching the 4-hour standard peaks in winter (maximum `r eda$value[eda$metric == "Peak breach rate (%)"]`% in `r format(as.Date(eda$value[eda$metric == "Peak breach-rate month"]), "%B %Y")`), yet average monthly attendances in December - March (`r paste(f0(winter_vol$v), collapse = ", ")` for 2016/17 - 2018/19) are no higher than in April - June (`r paste(f0(spring_vol$v), collapse = ", ")` for the same years). Winter breaches are therefore not explained by attendance volume alone; flow and admission pressure matter.
+
+```{r eda5, fig.cap="Demand by department type"}
+img("department_demand.png")
+```
+
+```{r depttable}
+kable(dept %>% transmute(`Department type` = type, Attendances = f0(attendances), `Share of attendances` = sprintf("%.1f%%", share_attendances_pct),
+                         Admissions = f0(admissions), `Breach rate` = sprintf("%.1f%%", breach_rate_pct)), align = "lrrrr")
+```
+
+```{r eda6, fig.cap="Ten highest-volume providers"}
+img("provider_demand.png")
+```
+
+```{r eda7, fig.cap="Attendances and admissions, indexed to April 2016"}
+img("attendance_admission_trends.png")
+```
+
+```{r eda8, fig.cap="Correlation between attendances and admissions"}
+img("correlation_attendance_admissions.png")
+```
+
+# Time-series analysis
+
+```{r dec, fig.cap="STL decomposition of monthly attendances"}
+img("seasonal_decomposition.png")
+```
+
+```{r tsd}
+kable(tsd %>% select(series, trend_strength, seasonal_strength, ADF_levels_p, KPSS_levels_p, ndiffs, peak_month, trough_month, trend_growth_pct_first_to_last),
+      col.names = c("Series", "Trend strength", "Seasonal strength", "ADF p (levels)", "KPSS p (levels)", "Differences needed", "Seasonal peak", "Seasonal trough", "Trend change over period (%)"))
+```
+
+- **Trend.** Both series trend upward (trend strength `r tsd$trend_strength[1]` for attendances, `r tsd$trend_strength[2]` for admissions on a 0-1 scale).
+- **Seasonality.** STL estimates strong seasonality (`r tsd$seasonal_strength[1]` and `r tsd$seasonal_strength[2]`). Attendances peak in `r tsd$peak_month[1]` and bottom out in `r tsd$trough_month[1]`; admissions peak in `r tsd$peak_month[2]`.
+- **Stationarity is inconclusive.** The ADF test (null: unit root) rejects at the 5% level for both series, yet the KPSS test (null: stationary) also rejects. Contradictory results are common with only 36 points, a trend and seasonality; both tests have low power here. We therefore did not rely on either test alone: the ARIMA search selected its own differencing by AICc, and model choice was decided by out-of-sample error.
+
+```{r acf, fig.cap="ACF and PACF of monthly attendances"}
+img("acf_pacf_attendances.png")
+```
+
+> **Limitation - seasonality from three years.** A seasonal pattern needs repeated cycles to be separated from one-off events. With three annual cycles each calendar month is observed three times; one unusual month (a severe winter, a strike, a change in who reports) moves the estimated seasonal shape. The ACF at lag 12 and the seasonal strength should be read as indicative, and the seasonal models can break down if the pattern changes. With under two years of training data (24 months in the earliest rolling-origin window) seasonal parameters are especially unstable.
+
+# Forecasting models
+
+| Model | How it works | Role |
+|---|---|---|
+| Seasonal naive | Forecast = value from the same month last year | Baseline any model must beat |
+| ETS | Exponential smoothing; error/trend/seasonal form chosen by AICc | Smooth, adaptive |
+| ARIMA | `auto.arima` full search (no stepwise shortcut), chosen by AICc | Captures differenced dynamics |
+
+**Evaluation design (chronological, no random splits).**
+
+1. *Holdout:* train on April 2016 - September 2018 (30 months), test on October 2018 - March 2019 (6 months).
+2. *Rolling origin:* training windows of 24 to 33 months; each forecasts the next 3 months - 10 origins x 3 horizons = 30 forecasts per model per series. Origins overlap, so errors are not independent.
+3. *Metrics:* MAE, RMSE, MAPE (zero actuals would be excluded - none occur here) and bias (forecast minus actual, so negative means under-forecast).
+4. *Selection rule, fixed before looking at results:* lowest rolling-origin MAE, because it uses 30 forecast errors and matches the 3-month planning horizon. The holdout is a confirmation check.
+
+Specifications chosen on the 30-month training window:
+
+```{r specs}
+kable(specs %>% mutate(AICc = ifelse(is.na(AICc), "-", AICc)), col.names = c("Series", "Model", "Fitted specification", "AICc"))
+```
+
+AICc values from different model families are **not comparable**, so they were not used to rank ETS against ARIMA.
+
+## Results
+
+```{r cmp}
+tab <- cmp %>% filter(!grepl("^Sensitivity", evaluation)) %>%
+  transmute(Series = target, Evaluation = evaluation, Model = model, MAE = f0(MAE), RMSE = f0(RMSE), `MAPE %` = sprintf("%.2f", MAPE), Bias = f0(Bias), `Bias %` = sprintf("%.2f", Bias_pct))
+kable(tab, align = "lllrrrrr")
+```
+
+```{r cmpplot, fig.cap="MAPE by model: holdout and rolling origin"}
+img("model_comparison.png")
+```
+
+```{r avp, fig.cap="Actual versus predicted over the holdout months"}
+img("actual_vs_predicted.png")
+```
+
+```{r seltab}
+kable(sel %>% transmute(Series = target, `Selected model` = selected_model, `Rolling MAE` = f0(rolling_MAE), `Baseline rolling MAE` = f0(baseline_rolling_MAE),
+                        `Change vs baseline` = sprintf("%+.1f%%", mae_change_vs_baseline_pct), `Beats baseline` = beats_baseline,
+                        `Holdout winner agrees` = holdout_agrees, `Complete-panel winner agrees` = complete_panel_agrees))
+```
+
+**Reading the results.**
+
+- The selected model changed MAE versus the seasonal naive baseline by `r S("Attendances")$mae_change_vs_baseline_pct`% (attendances) and `r S("Admissions")$mae_change_vs_baseline_pct`% (admissions) on the rolling-origin test; the holdout winner is `r S("Attendances")$holdout_best_model` and `r S("Admissions")$holdout_best_model` respectively.
+- **Why it wins, and why that matters.** The fitted ARIMA is a seasonal-plus-ordinary differencing model: roughly *"same month last year, adjusted for how much the series has grown since"*. It works here because demand grew smoothly. The baseline, which ignores growth, is biased low by about `r f1(abs(rolling("Attendances","Seasonal naive","Bias_pct")))`% (attendances) and `r f1(abs(rolling("Admissions","Seasonal naive","Bias_pct")))`% (admissions). If growth stalls or reverses, this advantage can disappear. Nothing in 36 months can show how the models behave through a shock.
+- Rolling-origin MAE ranking (best to worst): attendances - `r rank_txt("Attendances")`; admissions - `r rank_txt("Admissions")`. A more complex model is not automatically better; here a very simple differencing model was.
+- **No significance test was run.** With 10 overlapping origins and 36 observations, a formal test of forecast-accuracy differences would have little power. Treat the ranking as evidence, not proof.
+
+### Error by forecast horizon (rolling origin, MAPE %)
+
+```{r byh}
+kable(byh %>% select(-MAE) %>% pivot_wider(names_from = horizon, values_from = MAPE, names_prefix = "h = ") %>% mutate(across(starts_with("h"), ~ round(.x, 2))))
+```
+
+## Prediction-interval check
+
+```{r cov}
+kable(cmp %>% filter(grepl("^Rolling", evaluation)) %>% transmute(Series = target, Model = model, `Actuals inside 80% interval (%)` = coverage80, `Actuals inside 95% interval (%)` = coverage95),
+      caption = "Target: 80% and 95%. Computed on 30 rolling-origin forecasts per model.")
+```
+
+For the selected model the 80% interval contained `r f0(cmp$coverage80[cmp$target=="Attendances" & cmp$model==S("Attendances")$selected_model & grepl("^Rolling", cmp$evaluation)])`% (attendances) and `r f0(cmp$coverage80[cmp$target=="Admissions" & cmp$model==S("Admissions")$selected_model & grepl("^Rolling", cmp$evaluation)])`% (admissions) of the actuals - below the nominal 80% - so **the model-based intervals are too narrow**. With few observations, ARIMA estimates its error variance from very little data. The forecast files therefore include a second, wider band built from the out-of-sample RMSE (`lo80_oos_error`, `hi80_oos_error` and the 95% equivalents). Even this is approximate.
+
+## Sensitivity: complete-panel series
+
+Repeating the rolling-origin evaluation using only organisation-department series reported in all 36 months (which removes reporting-population changes) gives:
+
+```{r panel}
+kable(cmp %>% filter(grepl("^Sensitivity", evaluation)) %>% transmute(Series = target, Model = model, MAE = f0(MAE), RMSE = f0(RMSE), `MAPE %` = sprintf("%.2f", MAPE), `Bias %` = sprintf("%.2f", Bias_pct)))
+```
+
+The winning model is `r ifelse(all(sel$complete_panel_agrees), "the same as in the main analysis for both series", "different from the main analysis for at least one series - see the selection table")`. The absolute errors differ from the main series (compare the tables); we do not interpret the size of the difference, only that the ranking `r ifelse(all(sel$complete_panel_agrees), "is unchanged", "changes")`.
+
+# Forecast: April - June 2019
+
+```{r fcplot, fig.cap="Three-month forecast with 80% and 95% prediction intervals"}
+img("future_forecast.png")
+```
+
+```{r fctab}
+fct <- bind_rows(att, adm) %>% transmute(Series = target, Month = format(period, "%b %Y"), Forecast = f0(forecast),
+  `80% interval` = paste(f0(lo80), "-", f0(hi80)), `95% interval` = paste(f0(lo95), "-", f0(hi95)),
+  `80% (error-based)` = paste(f0(lo80_oos_error), "-", f0(hi80_oos_error)), `vs same month 2018` = sprintf("%+.1f%%", change_vs_last_year_pct))
+kable(fct, align = "llrrrrr")
+```
+
+These are the three months immediately after the end of the dataset. They are a method demonstration on historical data: no later actuals were used or compared, so *no accuracy is claimed for these three months*. The accuracy evidence is the backtests in the "Forecasting models" section.
+
+# Hospital planning recommendations
+
+**Planning rules of thumb drawn from the forecast and evidence** (details in `reports/Hospital_Demand_Planning_Memo.pdf`):
+
+1. **Expected demand.** Plan on roughly `r f0(mean(att$forecast))` attendances per month for April - June 2019, about `r sprintf("%.1f", mean(att$change_vs_last_year_pct))`% above the same months a year earlier. Month-to-month shape: `r paste(att$Month, f0(att$forecast), collapse = "; ")`.
+2. **Admission workload.** About `r f0(mean(adm$forecast))` admissions per month are expected, growing slightly faster than attendances (`r sprintf("%.1f", mean(adm$change_vs_last_year_pct))`% on last year). Admissions drive inpatient and flow pressure more than attendances do, so monitor them separately.
+3. **Waiting-time pressure.** The 4-hour breach rate was `r paste0(sprintf("%.1f", spring$rate), "%", collapse = ", ")` in April - June of 2016, 2017 and 2018, versus `r paste0(sprintf("%.1f", winter$rate), "%", collapse = ", ")` in the following December - March periods (2016/17, 2017/18, 2018/19). Breach pressure is therefore markedly higher in winter than in spring, even though attendance volumes are no higher in winter (Section 4). *Breaches were not forecast in this project*; if spring 2019 follows the recent pattern, expect a breach rate near the latest spring level, but this is an observation, not a forecast.
+4. **Staffing.** Match rotas to the month-level pattern (`r att$Month[which.max(att$forecast)]` is the busiest of the three forecast months for attendances) and the trend. Annual growth in 2018/19 was `r sprintf("%.1f", yoy$att_growth_pct[3])`% (attendances) and `r sprintf("%.1f", yoy$adm_growth_pct[3])`% (admissions); building that growth into baseline rota cover matters more than reacting to month-to-month noise. Use the wider error-based band, not only the model band, when deciding how much flexible (bank/agency) cover to hold.
+5. **Capacity planning.** **Do not convert attendances or admissions directly into beds.** Bed demand also depends on length of stay, occupancy, discharge timing and case mix, none of which are in this dataset. Combine the admission forecast with the trust's own length-of-stay and occupancy data before making bed decisions.
+6. **Resource allocation.** Review the forecast monthly against actuals; if two consecutive months fall outside the 80% error-based band, re-fit and escalate. Use the dashboard (`dashboard/app.R`) for the monthly review.
+
+**Where the forecast is least reliable:**
+
+- **Any shock or change of regime** (pandemic, strike, new urgent-care model, changed reporting): the models learn only from three calm-ish years and cannot anticipate this.
+- **Seasonal timing** (3 observations per month) and **winter peaks**, where uncertainty is largest.
+- **Horizon beyond 3 months** and **single organisations** - this analysis was done on national totals; smaller series are noisier.
+- **Admissions for non-Type 1 departments** - not recorded in the data.
+- **Prediction intervals** - too narrow, as shown in the prediction-interval check.
+
+# Limitations
+
+1. Only 36 months of data: three annual cycles; seasonal estimates and model comparisons have wide uncertainty.
+2. Unbalanced panel (organisations enter and leave); handled by a complete-panel sensitivity check, not by modelling.
+3. Admissions are not recorded for most non-major departments.
+4. The rolling-origin evaluation uses only 10 overlapping origins; no significance testing.
+5. The selected ARIMA is a simple differencing model whose success relies on steady growth.
+6. No covariates (weather, flu, bank holidays, population, policy changes) were used.
+7. National totals do not describe any individual hospital.
+8. Data are historical (2016-2019); the forecasts are for the next three months after the dataset ends and cannot be validated with this dataset.
+9. Per the dataset documentation the data are provided "as is" under OGL v3.0; this project did not independently audit the NHS source.
+
+# Future improvements
+
+- Add forecasts at provider level and use hierarchical reconciliation to make provider and national forecasts coherent.
+- Extend history with later NHS England releases and re-test through shocks.
+- Add covariates (bank holidays, temperature, influenza activity) via dynamic regression.
+- Calibrate prediction intervals with conformal or bootstrap methods.
+- Pair admission forecasts with length-of-stay and occupancy data to produce bed forecasts.
+- Add a formal forecast-comparison test (Diebold-Mariano) when more origins are available.
+
+# Reproducibility
+
+Run `source("run_project.R")` from the project folder (see `README.md`). Package versions used for the tested run are in `outputs/session_info.txt`.

@@ -1,0 +1,83 @@
+---
+title: "Operational planning memo: A&E demand outlook, April - June 2019"
+output:
+  html_document:
+    self_contained: true
+    mathjax: null
+    theme: null
+    highlight: null
+    css: memo.css
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+suppressPackageStartupMessages({ library(tidyverse); library(knitr); library(lubridate) })
+rd <- function(f) readr::read_csv(f, show_col_types = FALSE)
+monthly <- rd("data/monthly_totals.csv"); cmp <- rd("outputs/model_comparison.csv"); sel <- rd("outputs/selected_models.csv")
+att <- rd("outputs/attendance_forecast.csv"); adm <- rd("outputs/admissions_forecast.csv")
+f0 <- function(x) format(round(x), big.mark = ",", trim = TRUE)
+S <- function(tg) sel[sel$target == tg, ]
+roll <- function(tg, mod, col) cmp[[col]][cmp$target == tg & cmp$model == mod & grepl("^Rolling", cmp$evaluation)]
+img <- function(f, w = "100%") knitr::asis_output(sprintf('<img src="%s" style="width:%s"/>', normalizePath(file.path(getwd(), "plots", f), mustWork = TRUE), w))
+mm <- monthly %>% mutate(fy = ifelse(month(period) >= 4, year(period), year(period) - 1), mo = month(period))
+spring <- mm %>% filter(mo %in% 4:6) %>% group_by(fy) %>% summarise(r = 100 * sum(breaches) / sum(attendances), .groups = "drop")
+winter <- mm %>% filter(mo %in% c(12, 1, 2, 3)) %>% group_by(fy) %>% summarise(r = 100 * sum(breaches) / sum(attendances), .groups = "drop")
+yoy <- rd("outputs/year_over_year.csv")
+a_last <- sum(att$same_month_last_year); d_last <- sum(adm$same_month_last_year)
+```
+
+<p class="meta">To: Hospital operations and capacity planning group &nbsp;|&nbsp; Basis: NHS England A&E data, April 2016 - March 2019 (36 months, all reporting organisations) &nbsp;|&nbsp; Horizon: the 3 months after the data end</p>
+
+## 1. Bottom line
+
+Expect about **`r f0(sum(att$forecast))` attendances** (`r sprintf("%+.1f", 100*(sum(att$forecast)/a_last-1))`% on the same months a year earlier) and **`r f0(sum(adm$forecast))` admissions** (`r sprintf("%+.1f", 100*(sum(adm$forecast)/d_last-1))`%) across April - June 2019. Demand has been growing steadily, and admissions have grown faster than attendances. Plan for continued growth, with May the busiest of the three months.
+
+```{r tab}
+mk <- function(d, nm) d %>% transmute(Series = nm, Month = format(period, "%b %Y"), `Forecast` = f0(forecast), `Model 80% range` = paste(f0(lo80), "-", f0(hi80)),
+  `Cautious 80% range` = paste(f0(lo80_oos_error), "-", f0(hi80_oos_error)), `Cautious 95% range` = paste(f0(lo95_oos_error), "-", f0(hi95_oos_error)), `vs 2018` = sprintf("%+.1f%%", change_vs_last_year_pct))
+kable(bind_rows(mk(att, "Attendances"), mk(adm, "Admissions")), align = "llrrrrr")
+```
+
+<p class="note">"Cautious" ranges are built from the model's out-of-sample errors and are wider than the model's own intervals, which were too narrow in testing (see section 4). Use the cautious ranges for staffing buffers.</p>
+
+```{r chart}
+img("future_forecast.png", "78%")
+```
+
+## 2. What this means for planning
+
+| Area | What the evidence supports | Suggested action |
+|---|---|---|
+| **Expected demand** | About `r f0(mean(att$forecast))` attendances a month, `r sprintf("%.1f", mean(att$change_vs_last_year_pct))`% above last year. | Set April - June activity plans from the forecast and check against actuals monthly. |
+| **Admission workload** | About `r f0(mean(adm$forecast))` admissions a month, `r sprintf("%.1f", mean(adm$change_vs_last_year_pct))`% above last year. Admissions are recorded almost only for major (Type 1) departments. | Plan inpatient-flow and discharge capacity against admissions, not attendances. |
+| **Waiting-time pressure** | 4-hour breach rate in April - June: `r paste0(sprintf("%.1f", spring$r), "%", collapse = ", ")` (2016, 2017, 2018) versus `r paste0(sprintf("%.1f", winter$r), "%", collapse = ", ")` in December - March. Breaches are *not* forecast here. | Treat spring as lower-pressure than winter, but watch breach rate monthly; do not assume it stays at last year's level. |
+| **Staffing** | Annual growth was +`r sprintf("%.1f", yoy$att_growth_pct[2])`% then +`r sprintf("%.1f", yoy$att_growth_pct[3])`% for attendances and +`r sprintf("%.1f", yoy$adm_growth_pct[2])`% then +`r sprintf("%.1f", yoy$adm_growth_pct[3])`% for admissions (2017/18, 2018/19). | Raise baseline rota cover for sustained growth; hold flexible cover sized to the cautious range, not the narrow model range. |
+| **Capacity** | Attendances and admissions cannot be turned into bed numbers without length of stay and occupancy, which are **not in this dataset**. | Combine the admission forecast with the trust's own length-of-stay and occupancy data before any bed decision. |
+| **Resource allocation** | The forecast is a national total. | Re-run the same pipeline on your own provider's series before allocating local resources. |
+
+## 3. How accurate has it been?
+
+The model for each series was chosen by lowest error in a rolling-origin test (10 forecast origins, 3-month horizon), then confirmed on a 6-month holdout. Selected: **`r S("Attendances")$selected_model`** (attendances) and **`r S("Admissions")$selected_model`** (admissions).
+
+| | Attendances | Admissions |
+|---|---|---|
+| Rolling-origin error (MAPE) | `r sprintf("%.1f", roll("Attendances", S("Attendances")$selected_model, "MAPE"))`% | `r sprintf("%.1f", roll("Admissions", S("Admissions")$selected_model, "MAPE"))`% |
+| Same-month-last-year baseline error (MAPE) | `r sprintf("%.1f", roll("Attendances", "Seasonal naive", "MAPE"))`% | `r sprintf("%.1f", roll("Admissions", "Seasonal naive", "MAPE"))`% |
+| Change in absolute error vs baseline | `r sprintf("%+.0f", S("Attendances")$mae_change_vs_baseline_pct)`% | `r sprintf("%+.0f", S("Admissions")$mae_change_vs_baseline_pct)`% |
+| Actuals inside model 80% interval | `r f0(roll("Attendances", S("Attendances")$selected_model, "coverage80"))`% | `r f0(roll("Admissions", S("Admissions")$selected_model, "coverage80"))`% |
+
+The baseline under-forecast because demand was growing; the selected model corrects for that growth. This is evidence from three years of data, not proof of future accuracy.
+
+## 4. Where the forecast is least reliable
+
+- **Shocks and regime changes** (pandemic, industrial action, new urgent-care pathways, reporting changes): the models only know three years of ordinary history.
+- **Prediction intervals** are too narrow: the model's 80% interval held only `r f0(roll("Attendances", S("Attendances")$selected_model, "coverage80"))`% (attendances) and `r f0(roll("Admissions", S("Admissions")$selected_model, "coverage80"))`% (admissions) of actuals in testing.
+- **Seasonality from only 3 annual cycles**: each calendar month has been seen three times, so seasonal shape is approximate, and winter is hardest to predict.
+- **Reporting population changes**: 226 to 237 organisations report in different months, so national totals mix demand change with who reported.
+- **Single-hospital use and longer horizons**: results are for national totals over 3 months.
+
+## 5. How to use it
+
+Review the forecast against actual monthly activity. If **two consecutive months** fall outside the cautious 80% range, re-run the pipeline (`run_project.R`) and escalate. Refresh with new NHS England data as it is published. All numbers in this memo come from `outputs/` and are regenerated by the pipeline.
+
+<p class="note">Data: NHS England, Open Government Licence v3.0, via the R package NHSRdatasets. This is a portfolio demonstration on historical data; the forecast months follow the end of the dataset and were not compared with actuals.</p>

@@ -1,0 +1,3 @@
+target,selected_model,rolling_MAE,rolling_MAPE,baseline_rolling_MAE,mae_change_vs_baseline_pct,beats_baseline,holdout_best_model,complete_panel_best_model,holdout_agrees,complete_panel_agrees
+Admissions,ARIMA,3997,1,25384,-84.3,TRUE,ARIMA,ARIMA,TRUE,TRUE
+Attendances,ARIMA,49021,2.35,81774,-40.1,TRUE,ARIMA,ARIMA,TRUE,TRUE
